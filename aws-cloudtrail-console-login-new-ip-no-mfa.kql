@@ -1,0 +1,52 @@
+// ============================================================================
+// Rule:        AWS console login without MFA from a never-seen IP
+// Technique:   T1078.004 (Valid Accounts: Cloud Accounts)
+// Severity:    High
+// Tables:      AWSCloudTrail (via AWS S3 connector)
+// SOAR:        LogicApp "AWS-ConsoleLogin-Investigate". Always human-loop.
+// TUNE:        BaselineDays sets the historical lookback for "known IP".
+//              Add corporate egress CIDRs to TrustedCidrs for fewer noise.
+// ============================================================================
+//
+// What it catches:
+//   ConsoleLogin event where:
+//     - MFA was not used
+//     - the source IP has not been seen for this principal in BaselineDays
+//     - the principal is not in the explicitly trusted corp CIDR list
+//
+// Why three conditions instead of one:
+//   "No MFA" alone is too noisy (read-only sandboxes still see it).
+//   "New IP" alone is too noisy (travel, VPN rotation).
+//   Together they are a high-fidelity post-compromise indicator.
+
+let BaselineDays = 30d;
+let DetectWindow = 1d;
+let TrustedCidrs = dynamic([
+    "10.0.0.0/8",            // TUNE: replace with corporate egress
+    "172.16.0.0/12",
+    "192.168.0.0/16"
+]);
+let KnownIps =
+    AWSCloudTrail
+    | where TimeGenerated between (ago(BaselineDays) .. ago(DetectWindow))
+    | where EventName == "ConsoleLogin"
+    | where ResponseElements has "Success"
+    | summarize KnownIp = make_set(SourceIpAddress) by UserIdentityArn;
+AWSCloudTrail
+| where TimeGenerated > ago(DetectWindow)
+| where EventName == "ConsoleLogin"
+| where ResponseElements has "Success"
+| extend MfaUsed = tobool(parse_json(AdditionalEventData)["MFAUsed"])
+| where MfaUsed == false
+| where not(ipv4_is_in_any_range(SourceIpAddress, TrustedCidrs))
+| join kind=leftouter KnownIps on UserIdentityArn
+| where KnownIp !contains SourceIpAddress
+| project
+    TimeGenerated,
+    UserIdentityArn,
+    UserIdentityType,
+    SourceIpAddress,
+    UserAgent,
+    AwsRegion,
+    RecipientAccountId
+| order by TimeGenerated desc

@@ -1,0 +1,56 @@
+// ============================================================================
+// Rule:        Sentinel incident fan-out deduper for M365 Defender source
+// Technique:   N/A (procedural / hygiene)
+// Severity:    Informational (rewrites incidents, does not raise its own)
+// Tables:      SecurityIncident
+// SOAR:        LogicApp "Incident-Fanout-Merge". Runs without human loop.
+// TUNE:        WindowMinutes is the dedupe window. Raise for noisier tenants.
+//              SimilarityThreshold is a Jaro-Winkler ratio on incident titles.
+// ============================================================================
+//
+// What it catches:
+//   M365 Defender writes one alert per Defender product per affected entity.
+//   The same compromise can fire as one Defender for Endpoint alert, one
+//   Defender for Identity alert, and one Defender for Cloud Apps alert,
+//   all within seconds. Sentinel ingests each as a separate Incident unless
+//   a deduper merges them.
+//
+//   This query surfaces incident clusters within WindowMinutes where the
+//   title similarity exceeds SimilarityThreshold and at least two source
+//   products participated. The SOAR playbook walks the cluster and merges
+//   N-1 incidents into the earliest with a documented merge reason.
+
+let WindowMinutes = 15;
+let SimilarityThreshold = 0.85;
+SecurityIncident
+| where TimeGenerated > ago(1d)
+| where Status == "New"
+| where ProviderName == "Microsoft 365 Defender"
+| extend WindowBin = bin(CreatedTime, WindowMinutes * 1m)
+| extend TitleNormalized = tolower(trim(@"[^\w\s]", Title))
+| extend EntityNames = tostring(parse_json(tostring(AdditionalData)).alertProductNames)
+| summarize
+    IncidentNumbers = make_list(IncidentNumber),
+    Titles = make_list(Title),
+    NormalizedTitles = make_set(TitleNormalized),
+    Products = make_set(EntityNames),
+    First = min(CreatedTime),
+    Last = max(CreatedTime),
+    ClusterSize = count()
+    by WindowBin
+| where ClusterSize > 1
+| where array_length(Products) > 1
+| extend TitlesArr = todynamic(NormalizedTitles)
+| extend TitleA = tostring(TitlesArr[0])
+| extend TitleB = tostring(TitlesArr[1])
+| extend Similarity = jaro_winkler_similarity(TitleA, TitleB)
+| where Similarity >= SimilarityThreshold
+| project
+    WindowStart = First,
+    WindowEnd = Last,
+    ClusterSize,
+    Products,
+    IncidentNumbers,
+    Similarity,
+    Titles
+| order by WindowStart desc

@@ -1,0 +1,53 @@
+// ============================================================================
+// Rule:        Azure Policy assignment changed outside the documented window
+// Technique:   T1562.001 (Impair Defenses: Disable or Modify Tools)
+// Severity:    High
+// Tables:      AzureActivity (Azure Activity connector, MG scope)
+// SOAR:        LogicApp "PolicyChange-Revert-Or-Confirm". Always human-loop.
+// TUNE:        Adjust ChangeWindowDow / Hours to the tenant's change board.
+//              Add break-glass principals to AllowedBreakGlassPrincipals.
+// ============================================================================
+//
+// What it catches:
+//   Any Microsoft.Authorization/policyAssignments write or delete that
+//   happened outside the documented change window. Adversaries commonly
+//   disable Defender for Cloud baseline policies as a pre-action; legitimate
+//   ops do this work inside a change window with an approval ticket.
+
+let ChangeWindowDow = dynamic(["Tuesday", "Wednesday", "Thursday"]);
+let ChangeWindowStartHour = 14;     // 14:00 UTC = 10:00 ET
+let ChangeWindowEndHour = 22;       // 22:00 UTC = 18:00 ET
+let AllowedBreakGlassPrincipals = dynamic([
+    // TUNE: object IDs of break-glass accounts permitted any-time changes
+    "00000000-0000-0000-0000-000000000000"
+]);
+AzureActivity
+| where TimeGenerated > ago(7d)
+| where OperationNameValue startswith "Microsoft.Authorization/policyAssignments/"
+| where ActivityStatusValue == "Success" or ActivityStatusValue == "Started"
+| extend DayOfWeek = dayofweek(TimeGenerated)
+| extend DayName = case(
+    DayOfWeek == 0d, "Sunday",
+    DayOfWeek == 1d, "Monday",
+    DayOfWeek == 2d, "Tuesday",
+    DayOfWeek == 3d, "Wednesday",
+    DayOfWeek == 4d, "Thursday",
+    DayOfWeek == 5d, "Friday",
+    "Saturday")
+| extend HourUtc = toint(format_datetime(TimeGenerated, "HH"))
+| extend InWindow = iff(
+    DayName in (ChangeWindowDow)
+        and HourUtc between (ChangeWindowStartHour .. ChangeWindowEndHour),
+    true, false)
+| where InWindow == false
+| where Caller !in (AllowedBreakGlassPrincipals)
+| project
+    TimeGenerated,
+    Caller,
+    CallerIpAddress,
+    OperationNameValue,
+    ActivityStatusValue,
+    Resource,
+    ResourceGroup,
+    SubscriptionId
+| order by TimeGenerated desc

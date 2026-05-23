@@ -1,0 +1,51 @@
+// ============================================================================
+// Rule:        Encoded PowerShell launched by a non-IT principal
+// Technique:   T1059.001 (Command and Scripting Interpreter: PowerShell)
+//              + T1027 (Obfuscated Files or Information)
+// Severity:    Medium
+// Tables:      DeviceProcessEvents (M365 Defender via M365D connector)
+// SOAR:        LogicApp "PSEncoded-IsolateOnConfirm". Confirm before isolate.
+// TUNE:        Edit ItGroupSidPrefixes for your tenant's IT group SIDs.
+//              Edit AllowedSigners for any internal automation SIGs.
+// ============================================================================
+//
+// What it catches:
+//   powershell.exe (or pwsh) invoked with -EncodedCommand (or any of its
+//   abbreviations) by a user whose group membership does not include IT.
+//   Encoded commands are perfectly legitimate inside IT automation, almost
+//   never legitimate at the desk of a sales engineer or HR analyst.
+//
+// Why the AccountSid filter:
+//   Filtering on AccountName is brittle (renamed accounts, namespace clashes).
+//   Filtering on the parent group SID via the IdentityInfo table is durable
+//   across renames and survives a privilege-escalation rename trick.
+
+let ItGroupSidPrefixes = dynamic([
+    "S-1-5-21-",       // TUNE: replace prefix with your real IT group SIDs
+    "S-1-5-32-544"     // built-in admins - included for completeness
+]);
+DeviceProcessEvents
+| where TimeGenerated > ago(1d)
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| where ProcessCommandLine matches regex @"(?i)\s-e(nc(odedcommand)?)?\s"
+| extend Decoded = base64_decode_tostring(
+    extract(@"(?i)\s-e(?:nc(?:odedcommand)?)?\s+([A-Za-z0-9+/=]+)", 1, ProcessCommandLine)
+  )
+| extend AccountSidLower = tolower(AccountSid)
+| join kind=leftouter (
+    IdentityInfo
+    | summarize arg_max(TimeGenerated, *) by AccountSID
+    | project AccountSID, AccountUpn, GroupMembership
+  ) on $left.AccountSid == $right.AccountSID
+| extend IsItUser = iff(
+    GroupMembership has_any (ItGroupSidPrefixes), true, false)
+| where IsItUser == false
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountUpn,
+    AccountSid,
+    InitiatingProcessFileName,
+    ProcessCommandLine,
+    Decoded
+| order by TimeGenerated desc

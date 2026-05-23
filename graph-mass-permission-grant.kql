@@ -1,0 +1,57 @@
+// ============================================================================
+// Rule:        Microsoft Graph mass / high-impact permission grant
+// Technique:   T1098.003 (Account Manipulation: Additional Cloud Roles)
+// Severity:    High
+// Tables:      AuditLogs (Entra ID)
+// SOAR:        LogicApp "AppConsent-Quarantine". Human-loop at step 2.
+// TUNE:        Edit HighImpactScopes for your tenant's threat model.
+//              Exclude pre-approved enterprise apps via ServicePrincipalId list.
+// ============================================================================
+//
+// What it catches:
+//   A single principal granting tenant-wide consent (admin consent) to a Graph
+//   API app for one or more high-impact permissions (Mail.ReadWrite,
+//   Files.ReadWrite.All, Directory.ReadWrite.All, etc.) in a short window.
+//   Common post-phish persistence path: attacker registers an OAuth app, gets
+//   a user to consent, then promotes that consent to admin scope.
+
+let HighImpactScopes = dynamic([
+    "Mail.ReadWrite",
+    "Mail.ReadWrite.All",
+    "Mail.Send",
+    "Mail.Send.Shared",
+    "Files.ReadWrite.All",
+    "Sites.FullControl.All",
+    "Directory.ReadWrite.All",
+    "User.ReadWrite.All",
+    "RoleManagement.ReadWrite.Directory",
+    "Application.ReadWrite.All",
+    "AppRoleAssignment.ReadWrite.All"
+]);
+AuditLogs
+| where TimeGenerated > ago(7d)
+| where OperationName in (
+    "Consent to application",
+    "Add app role assignment grant to user",
+    "Add delegated permission grant"
+  )
+| where Result == "success"
+| mv-expand TargetResource = TargetResources
+| extend ConsentInfo = parse_json(tostring(parse_json(tostring(TargetResource.modifiedProperties))))
+| mv-expand ConsentInfo
+| extend NewValue = tostring(ConsentInfo.newValue)
+| where isnotempty(NewValue)
+| extend GrantedScopes = extract_all(@"Scope: ([\w.\s,]+)", NewValue)
+| mv-expand GrantedScopes
+| extend Scope = tostring(GrantedScopes)
+| mv-expand SplitScope = split(Scope, " ")
+| extend SplitScope = tostring(SplitScope)
+| where SplitScope in (HighImpactScopes)
+| extend InitiatedBy = tostring(parse_json(tostring(InitiatedBy.user)).userPrincipalName)
+| summarize
+    ScopesGranted = make_set(SplitScope),
+    AppNames = make_set(tostring(TargetResource.displayName)),
+    GrantCount = count()
+    by InitiatedBy, bin(TimeGenerated, 1h)
+| where GrantCount >= 2 or array_length(ScopesGranted) >= 2
+| order by TimeGenerated desc

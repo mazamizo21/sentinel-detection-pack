@@ -1,0 +1,75 @@
+// ============================================================================
+// Rule:        Entra impossible-location OAuth refresh-token replay
+// Technique:   T1078.004 (Valid Accounts: Cloud) + T1550 (Use Alt Auth Material)
+// Severity:    High
+// Tables:      SigninLogs (non-interactive), SigninLogs (interactive)
+// SOAR:        LogicApp "EntraReplay-Triage". Human-loop checkpoint at step 3.
+// TUNE:        Adjust DistanceKmThreshold for travel-heavy workforces.
+//              Exclude trusted automation principals via AppId allowlist.
+// ============================================================================
+//
+// What it catches:
+//   A refresh token is presented from a geo-IP location that does not match
+//   any interactive sign-in from the same principal in the prior 24 hours.
+//   The classic indicator of a stolen-token replay after a phishing pull of
+//   a session cookie or refresh token.
+//
+// Why "impossible distance" alone is not enough:
+//   Microsoft's built-in impossible-travel detector compares two sign-ins from
+//   the same account. Refresh-token replay is asymmetric: the interactive
+//   sign-in happened from the attacker's victim, the refresh happens from the
+//   attacker. The rule below pairs interactive with non-interactive explicitly.
+
+let lookback = 1d;
+let interactive =
+    SigninLogs
+    | where TimeGenerated > ago(lookback)
+    | where ResultType == 0
+    | where AuthenticationRequirement == "singleFactorAuthentication"
+        or AuthenticationRequirement == "multiFactorAuthentication"
+    | extend InteractiveLat = toreal(LocationDetails.geoCoordinates.latitude)
+    | extend InteractiveLon = toreal(LocationDetails.geoCoordinates.longitude)
+    | extend InteractiveCountry = tostring(LocationDetails.countryOrRegion)
+    | project
+        UserPrincipalName,
+        InteractiveTime = TimeGenerated,
+        InteractiveIp = IPAddress,
+        InteractiveCountry,
+        InteractiveLat,
+        InteractiveLon;
+let nonInteractive =
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated > ago(lookback)
+    | where ResultType == 0
+    | extend RefreshLat = toreal(LocationDetails.geoCoordinates.latitude)
+    | extend RefreshLon = toreal(LocationDetails.geoCoordinates.longitude)
+    | extend RefreshCountry = tostring(LocationDetails.countryOrRegion)
+    | project
+        UserPrincipalName,
+        RefreshTime = TimeGenerated,
+        RefreshIp = IPAddress,
+        RefreshCountry,
+        RefreshLat,
+        RefreshLon,
+        AppDisplayName,
+        AppId;
+interactive
+| join kind=inner nonInteractive on UserPrincipalName
+| where RefreshTime between (InteractiveTime .. (InteractiveTime + 24h))
+| where InteractiveCountry != RefreshCountry
+| extend DistanceKm = geo_distance_2points(
+    InteractiveLon, InteractiveLat, RefreshLon, RefreshLat) / 1000
+| where DistanceKm > 500     // TUNE: raise for travel-heavy workforces
+| where RefreshIp != InteractiveIp
+| project
+    UserPrincipalName,
+    InteractiveTime,
+    InteractiveCountry,
+    InteractiveIp,
+    RefreshTime,
+    RefreshCountry,
+    RefreshIp,
+    DistanceKm = round(DistanceKm, 0),
+    AppDisplayName,
+    AppId
+| order by RefreshTime desc
