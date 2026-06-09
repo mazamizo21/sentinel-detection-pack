@@ -1,7 +1,7 @@
 # kemettech-sentinel-detection-pack
 
 Microsoft Sentinel analytic rules and SOAR-friendly KQL, pulled out of
-fixed-fee detection-engineering engagements.
+real detection-engineering engagements.
 
 Every rule in this pack:
 
@@ -9,6 +9,13 @@ Every rule in this pack:
 - Has a documented noise profile (what triggers it falsely, what to tune).
 - Ships with a suggested SOAR action and a human-loop checkpoint.
 - Has been run in at least one production tenant for thirty days.
+
+
+> **Need these deployed and tuned in your tenant?** KeMeT Tech does
+> Microsoft Sentinel implementation and detection engineering: rules mapped to
+> MITRE ATT&CK, SOAR playbooks, MMA-to-AMA migration, cost tuning.
+> [Book a 30-minute call](https://kemettech.net/contact) and get a written
+> scope within 48 hours, or browse [the practice page](https://kemettech.net/services/detection).
 
 ## Files
 
@@ -47,4 +54,5 @@ silently does nothing.
 ## License
 
 MIT. Use it, fork it, ship it. If a rule saves your SOC a quarter of
-analyst-hours, send a note to support@kemettech.net.
+analyst-hours, send a note to support@kemettech.net — and if you want the
+full rollout done for you, [start here](https://kemettech.net/contact).
